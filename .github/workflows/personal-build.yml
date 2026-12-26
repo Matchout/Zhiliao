@@ -72,7 +72,12 @@ jobs:
       - name: Test and assemble without signing secrets
         run: |
           set -euo pipefail
-          if [[ ! -d "$ANDROID_HOME/platforms/android-37" ]]; then sdkmanager 'platforms;android-37'; fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses >/dev/null
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]]; then
+            platform=$("$sdkmanager" --list | awk '$1 ~ /^platforms;android-37(\.0)?$/ {print $1}' | sort -u | head -1)
+            "$sdkmanager" --install "${platform:-platforms;android-37}"
+          fi
           cd upstream
           bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
           test -s app/build/test-results/testDebugUnitTest/TEST-com.shatyuka.zhiliao.hooks.PersonalFeedTest.xml
@@ -94,7 +99,6 @@ jobs:
           if-no-files-found: error
 
   sign:
-    if: github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -113,12 +117,20 @@ jobs:
       - name: Prepare signing tools
         run: |
           python -m pip install --only-binary=:all: cryptography==46.0.5
-          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then sdkmanager 'build-tools;35.0.0'; fi
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'build-tools;35.0.0' ; fi
+      - name: Exercise signer with a throwaway identity on the test branch
+        if: github.ref != 'refs/heads/master'
+        run: |
+          export SIGNING_KEY="$(openssl rand -hex 32)"
+          python -c 'import sys,os,hashlib; sys.path.insert(0,"personal"); import sign; print(hashlib.sha256(sign.identity(os.environ["SIGNING_KEY"])[1]).hexdigest())' > personal/certificate.sha256
+          python personal/sign.py
       - name: Verify pinned signing identity and sign
+        if: github.ref == 'refs/heads/master'
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: python personal/sign.py
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/master' && hashFiles('dist/*.apk') != ''
         with:
           name: Zhiliao-personal
           path: dist/

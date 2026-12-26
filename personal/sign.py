@@ -36,6 +36,9 @@ def main():
     fingerprint = hashlib.sha256(cert).hexdigest()
     print("Certificate SHA-256:", fingerprint, flush=True)
     pin = Path("personal/certificate.sha256").read_text().strip()
+    if pin == "pending":
+        print("Certificate enrollment only. Pin the verified fingerprint before issuing any APK.")
+        return
     if pin != fingerprint:
         raise SystemExit("Certificate not approved. Review the fingerprint before signing.")
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0"
