@@ -7,59 +7,52 @@ import com.shatyuka.zhiliao.xposed.XposedBridge;
 import java.lang.reflect.Field;
 import java.util.List;
 
-/**
- * 隐藏推荐页置顶热门（FeedTopHot = feed 列表第一项）。
- * 数据层过滤：在 feed 刷新数据装配时移除第一项 FeedTopHot，
- * 不触碰 autojackson 反序列化基类（BaseObjectStdDeserializer.deserialize），
- * 从机制上消除"开启后导致知乎全局登录/账号链路数据异常"的隐患。
- */
+/** Filter only a leading FeedTopHot on refresh. Never intercept the shared JSON parser. */
 public class FeedTopHotBanner implements IHook {
+    private Class<?> topHot;
+    private Class<?> pagingFragment;
+    private Class<?> feedList;
+    private Field data;
+    private ReflectiveOperationException unavailable;
 
-    static Class feedTopHot;
-    static Class basePagingFragment;
-    static Class feedList;
-    static Field feedListData;
-
-    @Override
-    public String getName() {
+    @Override public String getName() {
         return "隐藏推荐页置顶热门";
     }
 
-    @Override
-    public void init(ClassLoader classLoader) throws Throwable {
+    @Override public void init(ClassLoader loader) {
+        unavailable = null;
         try {
-            feedTopHot = classLoader.loadClass("com.zhihu.android.api.model.FeedTopHot");
-        } catch (ClassNotFoundException ignore) {
-        }
-        try {
-            basePagingFragment = classLoader.loadClass("com.zhihu.android.app.ui.fragment.paging.BasePagingFragment");
-            feedList = classLoader.loadClass("com.zhihu.android.api.model.FeedList");
-            feedListData = feedList.getField("data");
-        } catch (ClassNotFoundException | NoSuchFieldException ignore) {
+            topHot = loader.loadClass("com.zhihu.android.api.model.FeedTopHot");
+            pagingFragment = loader.loadClass("com.zhihu.android.app.ui.fragment.paging.BasePagingFragment");
+            feedList = loader.loadClass("com.zhihu.android.api.model.FeedList");
+            data = feedList.getField("data");
+        } catch (ClassNotFoundException | NoSuchFieldException e) {
+            // Let the upstream per-feature failure handler report this once at installation.
+            unavailable = e;
         }
     }
 
-    @Override
-    public void hook() throws Throwable {
-        if (feedTopHot == null || basePagingFragment == null || feedListData == null) return;
-
-        XposedBridge.hookAllMethods(basePagingFragment, "postRefreshSucceed", new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
+    @Override public void hook() throws Throwable {
+        if (unavailable != null) throw unavailable;
+        if (XposedBridge.hookAllMethods(pagingFragment, "postRefreshSucceed", new XC_MethodHook() {
+            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args.length == 0 || param.args[0] == null) return;
                 if (!Helper.prefs.getBoolean("switch_mainswitch", false)
                         || !Helper.prefs.getBoolean("switch_feedtophot", false)) return;
-                if (param.args.length == 0 || param.args[0] == null
-                        || !feedList.isInstance(param.args[0])) return;
-                try {
-                    @SuppressWarnings("unchecked")
-                    List<Object> data = (List<Object>) feedListData.get(param.args[0]);
-                    if (data != null && !data.isEmpty()
-                            && feedTopHot.isInstance(data.get(0))) {
-                        data.remove(0);          // 移除置顶热门（feed 首项）
-                    }
-                } catch (IllegalAccessException ignored) {
-                }
+                filter(param.args[0], feedList, data, topHot);
             }
-        });
+        }).isEmpty()) throw new NoSuchMethodException("BasePagingFragment.postRefreshSucceed");
+    }
+
+    static void filter(Object response, Class<?> feedType, Field field, Class<?> hotType) {
+        if (!feedType.isInstance(response)) return;
+        try {
+            Object value = field.get(response);
+            if (value instanceof List<?> list && !list.isEmpty() && hotType.isInstance(list.get(0))) {
+                list.remove(0);
+            }
+        } catch (IllegalAccessException | UnsupportedOperationException | IndexOutOfBoundsException ignored) {
+            // A read-only or concurrently refreshed list must not interrupt the host.
+        }
     }
 }
